@@ -107,6 +107,8 @@ ul.plain li:last-child{border-bottom:0}
   <a href="#daily" data-nav="daily">Daily</a>
   <a href="#weekly" data-nav="weekly">Weekly</a>
   <a href="#monthly" data-nav="monthly">Monthly</a>
+  <a href="#roadmap" data-nav="roadmap">Roadmap</a>
+  <a href="#scorecard" data-nav="scorecard">Scorecard</a>
   <a href="#tasks" data-nav="tasks">Tasks</a>
   <a href="#pillars" data-nav="pillars">Pillars</a>
   <a href="#goals" data-nav="goals">Goals</a>
@@ -183,7 +185,7 @@ const pillarOf=c=>PILLAR_OF[c]||'Home and environment';
 const statusOf=t=>t.done?'completed':t.optional?'optional':(t.due&&t.due<today())?'overdue':'upcoming';
 const hours=m=>Math.round(m/6)/10;
 
-function normTask(t){return{id:t.id,title:t.title.trim(),category:CATS.includes(t.category)?t.category:'Admin',priority:t.priority,due:t.due||'',start:/^\d{2}:\d{2}$/.test(t.start||'')?t.start:'',minutes:t.minutes,energy:['high','medium','low'].includes(t.energy)?t.energy:'medium',optional:t.optional,pinned:!!t.pinned,done:t.done,notes:t.notes||'',createdAt:t.createdAt||new Date().toISOString()};}
+function normTask(t){return{id:t.id,goalId:typeof t.goalId==='string'?t.goalId:'',title:t.title.trim(),category:CATS.includes(t.category)?t.category:'Admin',priority:t.priority,due:t.due||'',start:/^\d{2}:\d{2}$/.test(t.start||'')?t.start:'',minutes:t.minutes,energy:['high','medium','low'].includes(t.energy)?t.energy:'medium',optional:t.optional,pinned:!!t.pinned,done:t.done,notes:t.notes||'',createdAt:t.createdAt||new Date().toISOString()};}
 function fail(error){return{ok:false,error};}
 function validate(d){
  if(!d||typeof d!=='object'||Array.isArray(d))return fail('This is not a planner backup.');
@@ -201,11 +203,11 @@ function validate(d){
  for(const b of d.brain){if(!b||typeof b.id!=='string'||typeof b.text!=='string')return fail('A brain dump entry is invalid.');}
  const s=d.settings&&typeof d.settings==='object'?d.settings:{};
  const days=d.days&&typeof d.days==='object'&&!Array.isArray(d.days)?d.days:{};
- return{ok:true,data:{version:1,tasks:d.tasks.map(normTask),brain:d.brain,days,privateNotes:typeof d.privateNotes==='string'?d.privateNotes:'',settings:{low:!!s.low,dark:!!s.dark,showPrivate:!!s.showPrivate}}};
+ return{ok:true,data:seedDefaults({version:1,tasks:d.tasks.map(normTask),brain:d.brain,days,privateNotes:typeof d.privateNotes==='string'?d.privateNotes:'',goals:Array.isArray(d.goals)?d.goals.filter(g=>g&&typeof g.id==='string').map(normGoal):null,priorities:Array.isArray(d.priorities)?d.priorities.map(String):null,roadmap:d.roadmap||null,vision:d.vision||null,scorecards:d.scorecards||null,log:d.log||null,settings:{low:!!s.low,dark:!!s.dark,showPrivate:!!s.showPrivate}})};
 }
-function seed(){return{version:1,tasks:SEED.map(r=>normTask({id:uid(),title:r[0],category:r[1],priority:r[2],due:r[3],minutes:r[4],optional:r[5],pinned:false,done:false,notes:r[6]})),brain:[],days:{},privateNotes:'',settings:{low:false,dark:false,showPrivate:false}};}
+function seed(){return seedDefaults({version:1,tasks:SEED.map(r=>normTask({id:uid(),title:r[0],category:r[1],priority:r[2],due:r[3],minutes:r[4],optional:r[5],pinned:false,done:false,notes:r[6]})),brain:[],days:{},privateNotes:'',settings:{low:false,dark:false,showPrivate:false}});}
 
-let state,ui={filter:'open',sort:'due',search:'',editing:null,preview:null,importError:'',status:'',loadError:false,undo:null};
+let state,ui={scoreMonth:'',filter:'open',sort:'due',search:'',editing:null,preview:null,importError:'',status:'',loadError:false,undo:null};
 
 function loadState(){
  let raw=null;
@@ -282,6 +284,7 @@ function taskForm(){
    <label>Minutes<input type="number" name="minutes" min="0" max="1440" value="${v.minutes}"></label>
    <label>Start time<input type="time" name="start" value="${esc(v.start||'')}"></label>
    <label>Energy needed<select name="energy">${['high','medium','low'].map(e=>`<option value="${e}" ${e===v.energy?'selected':''}>${e[0].toUpperCase()+e.slice(1)}</option>`).join('')}</select></label>
+   <label>Goal<select name="goalId"><option value="">No goal</option>${state.goals.map(g=>`<option value="${g.id}" ${g.id===v.goalId?'selected':''}>${esc(g.title)}</option>`).join('')}</select></label>
    <label class="wide">Notes<textarea name="notes">${esc(v.notes)}</textarea></label>
    <div class="wide row">
     <label style="flex-direction:row;align-items:center;color:var(--ink)"><input type="checkbox" name="optional" ${v.optional?'checked':''} style="width:auto"> Optional, not a commitment</label>
@@ -347,11 +350,88 @@ function viewPillars(){
  }).join('')}</div>`;
 }
 
+function goalProgress(gid){const ts=state.tasks.filter(t=>t.goalId===gid);const done=ts.filter(t=>t.done).length;return{done,total:ts.length,pct:ts.length?Math.round(done/ts.length*100):0};}
+function quarterDays(q){
+ const m0={Q1:1,Q2:4,Q3:7,Q4:10}[q];
+ const start=isoOf(new Date(2027,m0-1,1));
+ const end=isoOf(new Date(2027,m0+2,0));
+ const out=[];let d=start;
+ while(d<=end){out.push(d);d=addDays(d,1);}
+ return out;
+}
+function quarterStats(q){
+ const days=quarterDays(q);
+ const c={done:0,essential:0,skipped:0,paused:0,unlogged:0};
+ days.forEach(d=>{const v=state.log[d]||'unlogged';c[v]=(c[v]||0)+1;});
+ return {total:days.length,...c,pct:Math.round(c.done/days.length*100)};
+}
 function viewGoals(){
- return `<h1>2027 goals</h1>
- <p class="sub">These are your goals and success measures from the 2027 plan. Editing them comes in a later stage; for now they are a reference.</p>
- <div class="grid" style="margin-top:14px">${GOALS.map(g=>`<section class="card"><h2>${esc(g.area)}</h2><ul class="plain">${g.items.map(([a,b])=>`<li><span class="ttitle">${esc(a)}</span>${b?`<div class="muted" style="font-size:.9rem">${esc(b)}</div>`:''}</li>`).join('')}</ul></section>`).join('')}
- <section class="card"><h2>Six proposed priorities</h2><p class="muted" style="font-size:.9rem">Proposed in the plan, to be kept or changed by you.</p><ol>${PRIORITIES_2027.map(p=>`<li>${esc(p)}</li>`).join('')}</ol></section></div>`;
+ const areas=[...new Set(state.goals.map(g=>g.area))];
+ const goalRow=g=>{const pr=goalProgress(g.id);return `<li class="task" style="grid-template-columns:1fr auto">
+  <div>
+   <input type="text" value="${esc(g.title)}" data-act="goalfield" data-f="title" data-id="${g.id}" aria-label="Goal" style="width:100%;font-weight:600;border:0;background:transparent;padding:2px 0">
+   <input type="text" value="${esc(g.measure)}" data-act="goalfield" data-f="measure" data-id="${g.id}" aria-label="Success measure" style="width:100%;border:0;background:transparent;color:var(--muted);padding:2px 0;font-size:.9rem">
+   <div class="bar"><span style="width:${pr.pct}%"></span></div>
+   <div class="tmeta"><span>${pr.done} of ${pr.total} linked tasks done</span></div>
+  </div>
+  <div class="tact">
+   <select data-act="goalfield" data-f="status" data-id="${g.id}" aria-label="Status">${GOAL_STATUS.map(x=>`<option ${x===g.status?'selected':''}>${x}</option>`).join('')}</select>
+   <select data-act="goalfield" data-f="quarter" data-id="${g.id}" aria-label="Quarter"><option value="">No quarter</option>${['Q1','Q2','Q3','Q4'].map(q=>`<option ${q===g.quarter?'selected':''}>${q}</option>`).join('')}</select>
+   <button type="button" class="quiet" data-act="goaldel" data-id="${g.id}">Remove</button>
+  </div>
+ </li>`;};
+ return `<h1>Goals</h1>
+ <p class="sub">Edit goals, measures, status and quarter. Progress comes from tasks linked to a goal on the Tasks page. Each task counts towards one goal only.</p>
+ <div class="grid" style="margin-top:14px">
+  <section class="card"><h2>Vision</h2>
+   <textarea data-act="visionstatement" aria-label="Vision statement" style="min-height:120px">${esc(state.vision.statement)}</textarea>
+   <h3 style="margin-top:14px">The woman I am becoming</h3>
+   <ul class="plain">${state.vision.identities.map((x,i)=>`<li><div class="muted" style="font-size:.85rem">${esc(x.area)}</div><textarea data-act="visionid" data-i="${i}" aria-label="${esc(x.area)} identity" style="min-height:60px">${esc(x.text)}</textarea></li>`).join('')}</ul>
+  </section>
+  <section class="card"><h2>Six priorities</h2><p class="muted" style="font-size:.9rem">Proposed in the plan. Edit them or move them up and down.</p>
+   <ol style="padding-left:18px;margin:0">${state.priorities.map((p,i)=>`<li style="margin:10px 0"><input type="text" value="${esc(p)}" data-act="prifield" data-i="${i}" aria-label="Priority ${i+1}" style="width:100%"><div class="tact" style="justify-content:flex-start;margin-top:4px"><button type="button" data-act="priup" data-i="${i}" ${i===0?'disabled':''}>Up</button><button type="button" data-act="pridown" data-i="${i}" ${i===state.priorities.length-1?'disabled':''}>Down</button></div></li>`).join('')}</ol>
+  </section>
+ </div>
+ ${areas.map(a=>`<section class="card" style="margin-top:16px"><h2>${esc(a)}</h2><ul class="plain">${state.goals.filter(g=>g.area===a).map(goalRow).join('')}</ul></section>`).join('')}
+ <form id="goalform" class="card" style="margin-top:16px"><h2>Add a goal</h2>
+  <div class="form">
+   <label>Area<select name="area">${areas.map(a=>`<option>${esc(a)}</option>`).join('')}</select></label>
+   <label class="wide">Goal<input name="title" required></label>
+   <label class="wide">Success measure<input name="measure"></label>
+   <div class="wide"><button class="primary" type="submit">Add goal</button></div>
+  </div>
+ </form>`;
+}
+function viewRoadmap(){
+ return `<h1>Roadmap 2027</h1>
+ <p class="sub">Each quarter's focus and what you'll review. A day only earns credit when you log it as done as planned. Unlogged days earn nothing, and the quarter always counts every day in it.</p>
+ <div class="grid" style="margin-top:14px">${['Q1','Q2','Q3','Q4'].map(q=>{
+  const r=state.roadmap[q]||{focus:'',review:''};
+  const s=quarterStats(q);
+  const gs=state.goals.filter(g=>g.quarter===q);
+  return `<section class="card">
+   <p class="eyebrow">${q} 2027</p>
+   <input type="text" value="${esc(r.focus)}" data-act="roadfield" data-q="${q}" data-f="focus" aria-label="${q} focus" style="width:100%;font-family:Georgia,serif;font-size:1.2rem;color:var(--plum);border:0;background:transparent;padding:2px 0">
+   <textarea data-act="roadfield" data-q="${q}" data-f="review" aria-label="${q} review" style="margin-top:8px;min-height:110px">${esc(r.review)}</textarea>
+   <h3 style="margin-top:14px">Days logged as done</h3>
+   <p><span class="ttitle">${s.done}</span> of ${s.total} days (${s.pct}%)</p>
+   <div class="bar"><span style="width:${s.pct}%"></span></div>
+   <p class="muted" style="font-size:.88rem">Essential only: ${s.essential} · Skipped: ${s.skipped} · Paused: ${s.paused} · Not logged: ${s.unlogged}</p>
+   <h3 style="margin-top:14px">Goals this quarter</h3>
+   ${gs.length?`<ul class="plain">${gs.map(g=>{const p=goalProgress(g.id);return `<li>${esc(g.title)} <span class="muted">· ${p.done} of ${p.total} tasks</span></li>`;}).join('')}</ul>`:'<p class="empty">No goals set for this quarter yet. Set one on the Goals page.</p>'}
+  </section>`;}).join('')}</div>`;
+}
+function viewScorecard(){
+ const m=ui.scoreMonth, rec=state.scorecards[m]||{};
+ const label=parseISO(m+'-01').toLocaleDateString('en-GB',{month:'long',year:'numeric'});
+ return `<h1>Monthly scorecard</h1>
+ <p class="sub">What actually happened in ${label}. Leave unknown values blank, and mark anything you paused as paused.</p>
+ <div class="top"><button type="button" data-act="scoreshift" data-v="-1">Previous month</button><strong>${label}</strong><button type="button" data-act="scoreshift" data-v="1">Next month</button></div>
+ <div class="card"><ul class="plain">${SCORE_AREAS.map(([area,evidence])=>`<li><div class="ttitle">${esc(area)}</div><p class="muted" style="font-size:.9rem">I want to see: ${esc(evidence)}</p><textarea data-act="scorefield" data-k="${esc(area)}" aria-label="${esc(area)}: actual and next step" style="min-height:70px">${esc(rec[area]||'')}</textarea></li>`).join('')}</ul></div>
+ <div class="grid" style="margin-top:16px">
+  <section class="card"><h2>When did I feel most like myself?</h2><textarea data-act="scorefield" data-k="_feel">${esc(rec._feel||'')}</textarea></section>
+  <section class="card"><h2>What would make next month feel lighter?</h2><textarea data-act="scorefield" data-k="_lighter">${esc(rec._lighter||'')}</textarea></section>
+ </div>`;
 }
 
 function viewBrain(){
@@ -370,7 +450,7 @@ function viewBackup(){
  <p class="sub">Your planner is saved in this browser only. It is not synced between your phone and laptop. To move it or keep a copy, export a backup and import it on the other device. Export a backup regularly, especially before clearing your browser.</p>
  <div class="grid" style="margin-top:14px">
   <section class="card"><h2>Export</h2><p class="muted" style="font-size:.9rem">Copy this text into a note or file and name it loriane-2027-backup-${today()}.json.</p>
-   <textarea id="exportbox" readonly style="min-height:160px;font-family:ui-monospace,Menlo,monospace;font-size:.8rem">${esc(JSON.stringify({version:1,exportedAt:new Date().toISOString(),tasks:state.tasks,brain:state.brain,days:state.days,privateNotes:state.privateNotes||'',settings:state.settings},null,2))}</textarea>
+   <textarea id="exportbox" readonly style="min-height:160px;font-family:ui-monospace,Menlo,monospace;font-size:.8rem">${esc(JSON.stringify({version:1,exportedAt:new Date().toISOString(),tasks:state.tasks,brain:state.brain,days:state.days,privateNotes:state.privateNotes||'',goals:state.goals,priorities:state.priorities,roadmap:state.roadmap,vision:state.vision,scorecards:state.scorecards,log:state.log,settings:state.settings},null,2))}</textarea>
    <div style="margin-top:10px"><button type="button" class="primary" data-act="copy">Copy backup</button></div>
   </section>
   <section class="card"><h2>Import</h2><p class="muted" style="font-size:.9rem">Paste a backup, then check it. Nothing changes until you confirm. Your current planner is kept first.</p>
@@ -382,6 +462,25 @@ function viewBackup(){
  </div>
  <section class="card" style="margin-top:16px"><h2>This device</h2><p class="muted" style="font-size:.9rem">The private health and family planning section is hidden by default. Turning it on only affects this device, and it stays out of the dashboard and all previews.</p>
   <button type="button" data-act="showprivate">${state.settings.showPrivate?'Hide the private section':'Show the private section on this device'}</button></section>`;
+}
+
+/* ---------- Stage 3 data helpers ---------- */
+const SEED_ROADMAP={Q1:['Foundations','Complete the 90-day reset, analyse 2026 spending, protect study time, organise the house and book health appointments. Confirm Mauritius costs.'],Q2:['Growth','Practise speaking and leadership, review fitness and spending, plan repainting and tackle the garage in warmer weather.'],Q3:['Expansion','Reflect around the 31 July birthday. Make room for relationships, experiences and creativity.'],Q4:['Consolidation','Review CIPD, salary progress, debts and savings. Look back at Woman to Woman and the habits to carry into 2028.']};
+const SEED_IDENTITY=[['Money','I am intentional with my money. I do not spend impulsively.'],['Health','I look after my body consistently, not just when something is wrong.'],['Career','I communicate with confidence, clarity and authority.'],['Education','I protect my study time and stay ahead of deadlines.'],['Home','I maintain my environment through small, consistent habits.'],['Appearance','I look after myself without constantly needing to buy something new.'],['Relationships','I make intentional time for the people I love.'],['Discipline','I keep the promises I make to myself.'],['Emotional wellbeing','I acknowledge my feelings without allowing overwhelm to dictate my entire day.'],['Rest','I prioritise rest without feeling guilty about it.'],['Time','I am deliberate about where my time and energy go.']];
+const SEED_VISION='I want the pace of my life to feel slow but intentional. I wake up in a beautiful, warm and peaceful home. My mornings are structured, my evenings are calm, and I have enough energy to enjoy the things I love.';
+const SCORE_AREAS=[['Career','Three five-minute speaking practices each week and a monthly review. Check progress towards £80,000 gross.'],['CIPD','Protected sessions attended, assignments submitted and evidence remaining.'],['Finances','Card and fine balances, cash left, actual savings and Q1 days kept.'],['Health','Three gym visits a week as the baseline. Six movement or wellness sessions are ideal. Review sleep, water and appointments.'],['Home','Weekend laundry finished, Sunday reset and one agreed project step.'],['Relationships','Monthly date and money conversation, weekly or fortnightly catch-up and a quarterly shared experience.'],['Adventure','One new experience or solo date a month. Free options count.'],['Personal care','Nails every three weeks, hair care and outfits prepared.'],['Creativity','Monthly time for Woman to Woman. Note what I filmed, edited, published or learnt.'],['Faith and joy','Sunday worship, book club, time to read and guilt-free rest.']];
+const GOAL_STATUS=['active','paused','done','dropped'];
+function normGoal(g){return{id:g.id,area:String(g.area||'Other'),title:String(g.title||'').trim()||'Untitled goal',measure:String(g.measure||''),quarter:['Q1','Q2','Q3','Q4'].includes(g.quarter)?g.quarter:'',status:GOAL_STATUS.includes(g.status)?g.status:'active'};}
+function seedGoals(){const out=[];GOALS.forEach(g=>g.items.forEach(([title,measure])=>out.push({id:uid(),area:g.area,title,measure,quarter:'',status:'active'})));return out;}
+function seedDefaults(s){
+ if(!Array.isArray(s.goals))s.goals=seedGoals();
+ if(!Array.isArray(s.priorities))s.priorities=[...PRIORITIES_2027];
+ if(!s.roadmap||typeof s.roadmap!=='object')s.roadmap=Object.fromEntries(Object.entries(SEED_ROADMAP).map(([q,[f,r]])=>[q,{focus:f,review:r}]));
+ if(!s.vision||typeof s.vision!=='object')s.vision={statement:SEED_VISION,identities:SEED_IDENTITY.map(([area,text])=>({area,text}))};
+ if(!s.scorecards||typeof s.scorecards!=='object')s.scorecards={};
+ if(!s.log||typeof s.log!=='object')s.log={};
+ if(typeof s.privateNotes!=='string')s.privateNotes='';
+ return s;
 }
 
 /* ---------- Stage 2: planners ---------- */
@@ -446,6 +545,7 @@ function viewDaily(){
   <div class="row" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
    <label class="muted" style="display:flex;gap:8px;align-items:center">Template for this day <select data-act="settemplate">${opts}</select></label>
   </div>
+  <label class="muted" style="display:flex;gap:8px;align-items:center;margin-bottom:8px">How did this day go? <select data-act="daylog">${[['','Not logged'],['done','Done as planned'],['essential','Essential only'],['skipped','Skipped'],['paused','Paused (rest)']].map(([v,l])=>`<option value="${v}" ${(state.log[iso]||'')===v?'selected':''}>${l}</option>`).join('')}</select></label>
   <p class="muted">${items.length} items · ${tasks.length} tasks, about ${hours(mins)} hours. ${heavy?'<span class="warn">This is a heavy day. Move one task or lower a priority.</span>':'<span class="ok">A workable day.</span>'}</p>
   ${timelineHTML(items)}
   <p class="muted" style="font-size:.85rem;margin-top:10px">Tasks without a start time appear under Anytime. Set a start time on a task to place it in the timeline.</p>
@@ -496,7 +596,8 @@ function viewPrivate(){
  <section class="card"><label class="muted" style="display:flex;flex-direction:column;gap:6px">Your notes<textarea data-act="privnotes" style="min-height:260px">${esc(state.privateNotes||'')}</textarea></label><p class="status">Notes save when you leave the box.</p></section>`;
 }
 function shiftUI(unit,v){
- if(unit==='today'){ui.day=today();}
+ if(unit==='today'){ui.day=today();
+ui.scoreMonth=today().slice(0,7);}
  else if(unit==='d'){ui.day=addDays(ui.day,v);}
  else if(unit==='w'){ui.day=addDays(ui.day,v*7);}
  else if(unit==='m'){ui.day=addMonths(ui.day,v);}
@@ -506,7 +607,7 @@ function shiftUI(unit,v){
 function render(){
  document.body.classList.toggle('dark',!!state.settings.dark);
  const route=(location.hash||'#today').slice(1);
- const views={today:viewToday,daily:viewDaily,weekly:viewWeekly,monthly:viewMonthly,tasks:viewTasks,pillars:viewPillars,goals:viewGoals,brain:viewBrain,backup:viewBackup,private:viewPrivate};
+ const views={today:viewToday,daily:viewDaily,weekly:viewWeekly,monthly:viewMonthly,tasks:viewTasks,pillars:viewPillars,goals:viewGoals,brain:viewBrain,backup:viewBackup,private:viewPrivate,roadmap:viewRoadmap,scorecard:viewScorecard};
  const key=views[route]?route:'today';
  const banner=ui.loadError?`<div class="banner"><p><strong>Your saved planner could not be read</strong>, so nothing has been overwritten. You can import a backup from the Backup page. Error: ${esc(ui.importError)}</p></div>`:'';
  const search=document.getElementById('search');
@@ -562,6 +663,9 @@ function act(name,id,el){
  if(name==='shift'){shiftUI(el.dataset.unit,parseInt(el.dataset.v,10)||0);return;}
  if(name==='openday'){ui.day=el.dataset.v;gotoRoute('daily');render();return;}
  if(name==='showprivate'){state.settings.showPrivate=!state.settings.showPrivate;commit();toast(state.settings.showPrivate?'Private section is on for this device.':'Private section is hidden.');return;}
+ if(name==='goaldel'){state.goals=state.goals.filter(g=>g.id!==id);state.tasks.forEach(t=>{if(t.goalId===id)t.goalId='';});commit();return;}
+ if(name==='priup'||name==='pridown'){const i=+el.dataset.i;const j=name==='priup'?i-1:i+1;if(j>=0&&j<state.priorities.length){[state.priorities[i],state.priorities[j]]=[state.priorities[j],state.priorities[i]];commit();}return;}
+ if(name==='scoreshift'){ui.scoreMonth=addMonths(ui.scoreMonth+'-01',parseInt(el.dataset.v,10)||0).slice(0,7);render();return;}
  if(name==='copy'){
   const box=document.getElementById('exportbox');
   const done=()=>toast('Backup copied.');
@@ -584,6 +688,14 @@ document.addEventListener('change',e=>{
  if(el.dataset&&el.dataset.act==='resched'){const t=state.tasks.find(x=>x.id===el.dataset.id);if(t){t.due=el.value||'';commit();}return;}
  if(el.id==='sortsel'){ui.sort=el.value;render();return;}
  if(el.dataset&&el.dataset.act==='privnotes'){state.privateNotes=el.value;commit();return;}
+ const ds=el.dataset||{};
+ if(ds.act==='goalfield'){const g=state.goals.find(x=>x.id===ds.id);if(g){g[ds.f]=el.value;commit();}return;}
+ if(ds.act==='prifield'){state.priorities[+ds.i]=el.value;commit();return;}
+ if(ds.act==='visionstatement'){state.vision.statement=el.value;commit();return;}
+ if(ds.act==='visionid'){state.vision.identities[+ds.i].text=el.value;commit();return;}
+ if(ds.act==='roadfield'){state.roadmap[ds.q]=state.roadmap[ds.q]||{focus:'',review:''};state.roadmap[ds.q][ds.f]=el.value;commit();return;}
+ if(ds.act==='scorefield'){const m=ui.scoreMonth;state.scorecards[m]=state.scorecards[m]||{};state.scorecards[m][ds.k]=el.value;commit();return;}
+ if(ds.act==='daylog'){if(el.value){state.log[ui.day]=el.value;}else{delete state.log[ui.day];}commit();return;}
  if(el.dataset&&el.dataset.act==='gotoday'){if(el.value){ui.day=el.value;render();}return;}
  if(el.dataset&&el.dataset.act==='settemplate'){
   const v=el.value;
@@ -606,9 +718,17 @@ document.addEventListener('submit',e=>{
   if(f.id==='quick')toast('Captured in the brain dump.');
   return;
  }
+ if(f.id==='goalform'){
+  const d=new FormData(f);
+  const title=String(d.get('title')||'').trim();
+  if(!title)return;
+  state.goals.push(normGoal({id:uid(),area:String(d.get('area')||'Other'),title,measure:String(d.get('measure')||''),quarter:'',status:'active'}));
+  commit();
+  return;
+ }
  if(f.id==='taskform'){
   const d=new FormData(f);
-  const data={title:String(d.get('title')||'').trim(),category:String(d.get('category')||'Admin'),priority:String(d.get('priority')||'medium'),due:String(d.get('due')||''),minutes:Math.max(0,Math.min(1440,parseInt(d.get('minutes'),10)||0)),energy:String(d.get('energy')||'medium'),optional:d.get('optional')==='on',notes:String(d.get('notes')||''),start:String(d.get('start')||'')};
+  const data={title:String(d.get('title')||'').trim(),category:String(d.get('category')||'Admin'),priority:String(d.get('priority')||'medium'),due:String(d.get('due')||''),minutes:Math.max(0,Math.min(1440,parseInt(d.get('minutes'),10)||0)),energy:String(d.get('energy')||'medium'),optional:d.get('optional')==='on',notes:String(d.get('notes')||''),start:String(d.get('start')||''),goalId:String(d.get('goalId')||'')};
   if(!data.title)return;
   if(ui.editing){const t=state.tasks.find(x=>x.id===ui.editing);if(t)Object.assign(t,normTask({...t,...data}));ui.editing=null;}
   else{state.tasks.push(normTask({id:uid(),...data,pinned:false,done:false,createdAt:new Date().toISOString()}));}
