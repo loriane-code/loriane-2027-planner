@@ -1652,6 +1652,7 @@ function wsAct(name,el){
  if(wsActMoney(name,el)) return true;
  if(schActs(name,el)) return true;
  if(btyActs(name,el)) return true;
+ if(finaleActs(name,el)) return true;
  if(goalActs(name,el)) return true;
  if(wrActs(name,el)) return true;
  switch(name){
@@ -1691,6 +1692,7 @@ function wsForm(name,fd,f){
  if(wsFormMoney(name,fd)) return true;
  if(schForms(name,fd)) return true;
  if(beautyForms(name,fd)) return true;
+ if(finaleForms(name,fd)) return true;
  if(goalForms(name,fd,f)) return true;
  if(lifeForms(name,fd)) return true;
  if(name==='mod-next') return modNextActionAdd(fd);
@@ -2609,7 +2611,7 @@ function wsMyYear(){
    lifeWheelCard()+lifeAreasCard(y));
  const reviewSec=sec('my-review','Review','How the year is going, in habits, finished things and reflection.',
    card(myYearMonths(y),'','Twelve-month overview','Tasks and bucket list items finished each month, with habit consistency.')+
-   card(myYearHabits(y),'','Habit overview')+reflection);
+   card(myYearHabits(y),'','Habit overview')+card(habitYearHeatmap(y),'','Habits across the year','Each square is one day. Darker means more habits done.')+reflection);
  const roadSec=plan?sec('my-roadmap','Roadmap and New Year reset','Roadmap 2027 and the reset that plans the year ahead.',roadmapSection()+viewNewYear()):
    sec('my-roadmap','Roadmap and New Year reset','',card(`<p class="note">Roadmap 2027 and the New Year reset are kept for 2027.</p>`,'','Set for 2027'));
  const body=head+visionSec+planSec+lifeSec+reviewSec+roadSec;
@@ -3515,6 +3517,209 @@ function beautyPersonalHTML(){
 }
 
 
+/* ===== Calendar import, Sage theme, habit heatmap ===== */
+
+/* ---------- Sage colour theme ---------- */
+(function finStyle(){
+ if(typeof document==='undefined'||!document.head||document.getElementById('fin-style')) return;
+ const s=document.createElement('style'); s.id='fin-style';
+ s.textContent=`
+html.theme-sage{--ivory:#F4F1EA;--card:#FFFFFF;--side:#EEF2EA;--ink:#2B3A33;--muted:#5E6F66;--faint:#97A59D;--line:#DDE4DB;--lilac:#E3EADF;--lilac2:#EEF2EA;--lav:#7F9C7A;--lav-d:#4F6B55;--accent-text:#4F6B55;--status-warn:#A8553C;--status-over:#8F3A2A;--status-over-bg:#F3DCD2;--status-info:#2F5067;--status-info-bg:#DCE7EF;--status-opt:#4B5E7A;--status-opt-bg:#E8EEF5;--status-flag:#6D5418;--status-flag-bg:#F3E8C9;}
+.hm-row{display:flex;align-items:center;gap:3px;margin:3px 0;overflow-x:auto;}
+.hm-m{width:40px;flex:0 0 40px;font-size:11px;color:var(--muted);}
+.hm-c{width:11px;height:11px;border-radius:3px;background:var(--line);flex:0 0 11px;}
+.hm-c.l1{background:var(--lav);opacity:.3;}
+.hm-c.l2{background:var(--lav);opacity:.55;}
+.hm-c.l3{background:var(--lav);opacity:.8;}
+.hm-c.l4{background:var(--lav-d);}
+.hm-c.f{background:transparent;}
+.fin-ics-list li{padding:.4rem 0;border-bottom:1px solid var(--line);}
+`;
+ document.head.appendChild(s);
+})();
+
+/* ---------- migration (additive) ---------- */
+function finaleMigrate(base){
+ if(!base) return false;
+ base.icsEvents=Array.isArray(base.icsEvents)?base.icsEvents:[];
+ base.icsCalendars=Array.isArray(base.icsCalendars)?base.icsCalendars:[];
+ return true;
+}
+
+/* ---------- time helpers (all times shown in Europe/London) ---------- */
+const FIN_TZ='Europe/London';
+function finValidTz(tz){ try{ new Intl.DateTimeFormat('en-GB',{timeZone:tz}); return true; }catch(e){ return false; } }
+function finTzOffset(ms,tz){
+ const p=new Intl.DateTimeFormat('en-GB',{timeZone:tz,hourCycle:'h23',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'}).formatToParts(new Date(ms));
+ const g=t=>+p.find(x=>x.type===t).value;
+ return Date.UTC(g('year'),g('month')-1,g('day'),g('hour'),g('minute'),g('second'))-Math.floor(ms/1000)*1000;
+}
+function finZonedToUtc(y,mo,d,h,mi,tz){
+ const guess=Date.UTC(y,mo-1,d,h,mi,0);
+ const off=finTzOffset(guess,tz); let r=guess-off;
+ const off2=finTzOffset(r,tz); if(off2!==off) r=guess-off2;
+ return r;
+}
+function finWall(ms,tz){
+ const p=new Intl.DateTimeFormat('en-GB',{timeZone:tz,hourCycle:'h23',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).formatToParts(new Date(ms));
+ const g=t=>p.find(x=>x.type===t).value;
+ return {date:g('year')+'-'+g('month')+'-'+g('day'), time:g('hour')+':'+g('minute')};
+}
+/* Returns {date,time} in London for an ICS date-time value, or {date,allDay} for a date only. */
+function finIcsWhen(val,params){
+ const v=String(val||'').trim();
+ let m=v.match(/^(\d{4})(\d{2})(\d{2})$/);
+ if(m) return {date:m[1]+'-'+m[2]+'-'+m[3],allDay:true};
+ m=v.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})?(Z)?$/);
+ if(!m) return null;
+ const y=+m[1], mo=+m[2], d=+m[3], h=+m[4], mi=+m[5];
+ let ms;
+ if(m[7]) ms=Date.UTC(y,mo-1,d,h,mi,0);
+ else { const tz=params&&params.TZID&&finValidTz(params.TZID)?params.TZID:FIN_TZ; ms=finZonedToUtc(y,mo,d,h,mi,tz); }
+ const w=finWall(ms,FIN_TZ);
+ return {date:w.date,time:w.time,allDay:false};
+}
+const FIN_DAYS={SU:0,MO:1,TU:2,WE:3,TH:4,FR:5,SA:6};
+
+/* ---------- ICS parsing ---------- */
+function finUnescape(s){ return String(s||'').replace(/\\n/gi,' ').replace(/\\([,;\\])/g,'$1').trim(); }
+function finSplitProp(line){
+ const idx=line.indexOf(':'); if(idx<0) return null;
+ const head=line.slice(0,idx), value=line.slice(idx+1);
+ const parts=head.split(';'); const name=parts[0].toUpperCase(); const params={};
+ parts.slice(1).forEach(p=>{ const i=p.indexOf('='); if(i>0) params[p.slice(0,i).toUpperCase()]=p.slice(i+1).replace(/^"|"$/g,''); });
+ return {name,params,value};
+}
+/* Parse the events from an ICS text. Returns records ready to store (without calId). */
+function finIcsParse(text){
+ const lines=String(text||'').replace(/\r\n[ \t]/g,'').replace(/\r\n?/g,'\n').split('\n');
+ const out=[]; let cur=null;
+ lines.forEach(raw=>{
+  const line=raw.trim(); if(!line) return;
+  if(line.toUpperCase()==='BEGIN:VEVENT'){ cur={}; return; }
+  if(line.toUpperCase()==='END:VEVENT'){ if(cur) out.push(cur); cur=null; return; }
+  if(!cur) return;
+  const p=finSplitProp(line); if(!p) return;
+  if(p.name==='SUMMARY') cur.title=finUnescape(p.value);
+  else if(p.name==='DTSTART'){ cur.start=finIcsWhen(p.value,p.params); }
+  else if(p.name==='DTEND'){ cur.end=finIcsWhen(p.value,p.params); }
+  else if(p.name==='RRULE'){ cur.rrule={}; p.value.split(';').forEach(kv=>{ const i=kv.indexOf('='); if(i>0) cur.rrule[kv.slice(0,i).toUpperCase()]=kv.slice(i+1); }); }
+  else if(p.name==='STATUS') cur.status=p.value.toUpperCase();
+ });
+ return out.filter(e=>e.start&&e.status!=='CANCELLED').map(e=>{
+  const rec={title:e.title||'Untitled event', date:e.start.date, allDay:!!e.start.allDay, start:e.start.allDay?'':e.start.time, end:'', repeat:'none', until:''};
+  if(!rec.allDay&&e.end&&!e.end.allDay&&e.end.date===e.start.date) rec.end=e.end.time;
+  if(!rec.allDay&&!rec.end){ const [hh,mm]=rec.start.split(':').map(Number); rec.end=String(Math.min(hh+1,23)).padStart(2,'0')+':'+String(mm).padStart(2,'0'); }
+  if(e.rrule){
+   const f=(e.rrule.FREQ||'').toUpperCase();
+   if(e.rrule.UNTIL){ const u=finIcsWhen(e.rrule.UNTIL); if(u) rec.until=u.date; }
+   if(f==='DAILY') rec.repeat='daily';
+   else if(f==='MONTHLY') rec.repeat='monthly';
+   else if(f==='WEEKLY'){ rec.repeat='weekly'; if(e.rrule.BYDAY) rec.byday=e.rrule.BYDAY; }
+  }
+  return rec;
+ });
+}
+/* Expand an ICS record into one or more storable events, e.g. weekly on several weekdays become one series per day. */
+function finIcsExpand(rec){
+ const t=today();
+ const rebase=(start,rep)=>{
+  // move the start near today so the two-year window in expandRepeat covers now
+  const floor=addDays(t,-14); if(start>=floor) return start;
+  if(rep==='daily') return floor;
+  if(rep==='weekly'){ let d=start; while(d<floor) d=addDays(d,7); return d; }
+  if(rep==='monthly'){ let d=start; while(d<floor){ const dt=parseISO(d); d=isoOfDate(new Date(dt.getFullYear(),dt.getMonth()+1,dt.getDate())); } return d; }
+  return start;
+ };
+ if(rec.repeat==='weekly' && rec.byday){
+  const codes=rec.byday.split(',').map(c=>c.replace(/^[+-]?\d*/,'').slice(0,2)).filter(c=>c in FIN_DAYS);
+  return [...new Set(codes)].map(code=>{
+   const dow=parseISO(rec.date).getDay();
+   const first=addDays(rec.date,(FIN_DAYS[code]-dow+7)%7);
+   return Object.assign({},rec,{date:rebase(first,'weekly')});
+  });
+ }
+ if(rec.repeat!=='none') return [Object.assign({},rec,{date:rebase(rec.date,rec.repeat)})];
+ return [rec];
+}
+
+/* ---------- import ---------- */
+function finImport(text,name){
+ const b=state; finaleMigrate(b);
+ const recs=finIcsParse(text);
+ const calName=String(name||'Imported calendar').replace(/\.ics$/i,'').trim()||'Imported calendar';
+ const existing=b.icsCalendars.find(c=>c.name===calName);
+ if(existing){ b.icsEvents=b.icsEvents.filter(e=>e.calId!==existing.id); b.icsCalendars=b.icsCalendars.filter(c=>c!==existing); }
+ const calId=uid();
+ const events=recs.flatMap(r=>finIcsExpand(r)).map(r=>Object.assign({id:uid(),calId},r));
+ b.icsEvents.push(...events);
+ b.icsCalendars.push({id:calId,name:calName,count:recs.length,added:today()});
+ return recs.length;
+}
+/* Events shaped like the other calendar sources, so they flow into Plan and Home. */
+function icsCalendarEvents(){
+ if(!state.icsEvents) return [];
+ const names=Object.fromEntries((state.icsCalendars||[]).map(c=>[c.id,c.name]));
+ return state.icsEvents.flatMap(e=>expandRepeat(e).map(d=>({t:e.title,d,s:e.allDay?null:e.start,e:e.allDay?null:e.end,a:!!e.allDay,type:'ICS',cal:names[e.calId]||'Imported calendar',lid:'',rec:e.repeat!=='none',readOnly:true})));
+}
+
+/* ---------- settings card ---------- */
+function icsSettingsCard(){
+ finaleMigrate(state);
+ const list=(state.icsCalendars||[]).map(c=>`<li>${esc(c.name)} <span class="note">${c.count} events, added ${fmtDate(c.added)}</span> ${btn('ics-del','Remove','data-id="'+c.id+'"','quiet')}</li>`).join('');
+ return card(`<p class="note">Read only. Imported events show in Plan and Home. Nothing is written back to your calendar, and the events stay on this device.</p>
+  <label class="fld">Choose an .ics file exported from your calendar<input type="file" accept=".ics,text/calendar" data-ics-file></label>
+  ${form('ics-paste',inp('name','Calendar name','text','value="My calendar"')+`<label class="fld">Or paste the calendar text<textarea name="text" rows="4" required></textarea></label>`,'Import pasted text')}
+  <ul class="plainlist fin-ics-list">${list||'<li class="note">No calendars imported yet.</li>'}</ul>
+  <details><summary>How to get your .ics file</summary><ol class="plainlist"><li>In Google Calendar, open Settings, choose your calendar, then Import and export, then Export. You get a zip, and the .ics file is inside.</li><li>On an iPhone or Mac, export the calendar as an .ics file from the Calendar app.</li></ol></details>`,'','Calendars');
+}
+
+/* ---------- habit heatmap for My Year ---------- */
+function habitYearHeatmap(y){
+ if(!state.habits.length) return emptyNote('No habits yet. Add them on Habits.');
+ const t=today(), n=state.habits.length;
+ const rows=MONTH_SHORT.map((name,i)=>{
+  const mm=String(i+1).padStart(2,'0');
+  const cells=[];
+  for(let dd=1;dd<=31;dd++){
+   const iso=y+'-'+mm+'-'+String(dd).padStart(2,'0');
+   const valid=new Date(+y,i,dd).getMonth()===i;
+   if(!valid){ cells.push('<i class="hm-c f"></i>'); continue; }
+   if(iso>t){ cells.push('<i class="hm-c f" title="'+iso+'"></i>'); continue; }
+   const k=state.habits.filter(h=>h.checks&&h.checks[iso]).length;
+   const level=k===0?0:Math.min(4,Math.ceil(k/n*4));
+   cells.push(`<i class="hm-c${level?' l'+level:''}" title="${iso}: ${k} of ${n} habits"></i>`);
+  }
+  return `<div class="hm-row"><span class="hm-m">${name}</span>${cells.join('')}</div>`;
+ }).join('');
+ return `${rows}<p class="note">Darker means more habits done that day. Each square is one day.</p>`;
+}
+
+/* ---------- forms and actions ---------- */
+function finaleForms(name,fd){
+ if(name!=='ics-paste') return false;
+ const text=String(fd.get('text')||'').trim(), nm=String(fd.get('name')||'').trim();
+ if(!text){ toast('Paste the calendar text first.'); return true; }
+ const n=finImport(text,nm||'My calendar');
+ toast(n?`Imported ${n} event${n===1?'':'s'}.`:'No events found in that text.');
+ return true;
+}
+function finaleActs(name,el){
+ if(name!=='ics-del') return false;
+ const id=el.dataset.id;
+ const c=(state.icsCalendars||[]).find(x=>x.id===id);
+ if(c){ state.icsEvents=(state.icsEvents||[]).filter(e=>e.calId!==id); state.icsCalendars=state.icsCalendars.filter(x=>x!==c); commit(); render(); }
+ return true;
+}
+if(typeof document!=='undefined'&&document.addEventListener) document.addEventListener('change',e=>{
+ const el=e.target;
+ if(!el||!el.dataset||el.dataset.icsFile===undefined) return;
+ const file=el.files&&el.files[0]; el.value='';
+ if(!file) return;
+ file.text().then(t=>{ const n=finImport(t,file.name); toast(n?`Imported ${n} event${n===1?'':'s'} from ${file.name}.`:'No events found in that file.'); commit(); render(); })
+  .catch(()=>toast('That file could not be read.'));
+});
+
 /* ===== Utilities ===== */
 const $=(s,r=document)=>r.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -3554,7 +3759,7 @@ function normTask(t){
 
 function migrate(raw){
  const base=freshState();
- if(!raw||typeof raw!=='object'){ if(typeof wsMigrate==='function') wsMigrate(base); if(typeof importReviewFinance==='function') importReviewFinance(base); if(typeof importReviewBudget==='function') importReviewBudget(base); if(typeof schMigrate==='function') schMigrate(base); if(typeof schMigrate2==='function') schMigrate2(base); restoreBoardSeed(base); beautyMigrate(base); return base; }
+ if(!raw||typeof raw!=='object'){ if(typeof wsMigrate==='function') wsMigrate(base); if(typeof importReviewFinance==='function') importReviewFinance(base); if(typeof importReviewBudget==='function') importReviewBudget(base); if(typeof schMigrate==='function') schMigrate(base); if(typeof schMigrate2==='function') schMigrate2(base); restoreBoardSeed(base); beautyMigrate(base); finaleMigrate(base); return base; }
  for(const k of Object.keys(base)){
   if(raw[k]===undefined||raw[k]===null) continue;
   const b=base[k], r=raw[k];
@@ -3593,7 +3798,7 @@ base.brain=(Array.isArray(raw.brain)?raw.brain:[]).map(b=>({id:b.id||uid(),text:
  Object.entries(raw.log||{}).forEach(([k,v])=>{ if(['done','essential','exception','discretionary','skipped','paused'].includes(v)) base.log[k]=v; });
  base.days=plain(raw.days)?raw.days:{};
  if(typeof wsMigrate==='function') wsMigrate(base);
- if(typeof importReviewFinance==='function') importReviewFinance(base); if(typeof importReviewBudget==='function') importReviewBudget(base); if(typeof schMigrate==='function') schMigrate(base); if(typeof schMigrate2==='function') schMigrate2(base); restoreBoardSeed(base); beautyMigrate(base);
+ if(typeof importReviewFinance==='function') importReviewFinance(base); if(typeof importReviewBudget==='function') importReviewBudget(base); if(typeof schMigrate==='function') schMigrate(base); if(typeof schMigrate2==='function') schMigrate2(base); restoreBoardSeed(base); beautyMigrate(base); finaleMigrate(base);
  base.seedVersion=2;
  return base;
 }
@@ -4861,7 +5066,7 @@ function expandRepeat(e){
 function localEvents(){
  return (state.localEvents||[]).flatMap(e=>expandRepeat(e).map(d=>({t:e.title,d,s:e.allDay?null:e.start,e:e.allDay?null:e.end,a:!!e.allDay,type:'LOCAL',cal:'Planner',lid:e.id,rec:(e.repeat||'none')!=='none'})));
 }
-function allEvents(){ return (window.LIVE_CAL||CAL_SNAPSHOT).concat(tripEvents(),localEvents(),schEvents()); }
+function allEvents(){ return (window.LIVE_CAL||CAL_SNAPSHOT).concat(tripEvents(),localEvents(),schEvents(),icsCalendarEvents()); }
 function schColour(name){ const c=(state.settings.categories||[]).find(x=>x.name===name); return c?c.colour:'#E2E0DD'; }
 function schTick(e){ return `<button type="button" class="ser-tick" data-act="sch-tick" data-occ="${esc(e.occ)}" aria-pressed="${e.done?'true':'false'}" aria-label="Mark ${esc(e.t)} ${e.done?'not done':'done'} on ${esc(e.d)}">${e.done?'\u2713':''}</button>`; }
 function schBlockHTML(e,top,h){ return `<div class="gblock ser${e.done?' is-done':''}" style="top:${Math.max(0,top)}px;height:${h-2}px;--cc:${esc(schColour(e.cal))}">${schTick(e)}<button type="button" class="ser-open" data-act="sch-open" data-occ="${esc(e.occ)}"><b>${esc(e.s)}</b> ${esc(e.t)}</button></div>`; }
@@ -5071,11 +5276,11 @@ function myYearMonths(y){
   const ym=y+'-'+String(i+1).padStart(2,'0');
   const tasks=state.tasks.concat(state.archive).filter(x=>x.done&&String(x.doneAt||'').startsWith(ym)).length;
   const bucket=state.bucket.filter(b=>b.done&&String(b.doneDate||'').startsWith(ym)).length;
-  const days=monthDays(ym), elapsed=days.filter(d=>d<=t);
+  const days=monthDays(ym), elapsed=days.filter(d=>d<=t); const evs=allEvents().filter(e=>String(e.d).startsWith(ym)).length;
   const ticks=state.habits.reduce((s,h)=>s+elapsed.filter(d=>h.checks[d]).length,0);
   const possible=state.habits.length*elapsed.length;
   const habitLine=!elapsed.length?'Still to come':(!state.habits.length?'No habits yet':Math.round(ticks/possible*100)+'% of habits');
-  return `<div class="mtile ${ym===t.slice(0,7)?'cur':''}"><b>${name}</b><span class="note">${tasks} tasks \u00b7 ${bucket} bucket list</span><span class="note">${habitLine}</span></div>`;
+  return `<div class="mtile ${ym===t.slice(0,7)?'cur':''}"><b>${name}</b><span class="note">${tasks} tasks \u00b7 ${bucket} bucket list \u00b7 ${evs} events</span><span class="note">${habitLine}</span></div>`;
  }).join('')}</div>`;
 }
 function myYearHabits(y){
@@ -5260,7 +5465,7 @@ function viewSettings(){
  </li>`).join('')}</ol><p class="note"><button type="button" class="ghost small" data-act="navreset">Reset sidebar to default</button></p>`,'','Sidebar sections')+
  card(`<label class="fld">Live calendar link (from the Apps Script, then refresh the page) ${bind('settings','','syncUrl',s.syncUrl||'','text')}</label>`,'','Live calendar sync','Paste the web app link to pull my calendars automatically.')+
  card(`<label class="fld">Cover picture on the landing page <input type="file" accept="image/*" data-cover></label>${s.coverImg?'<p class="note"><button type="button" data-act="coverclear">Use the default picture</button></p>':''}`,'','Cover picture')+
- `<div class="grid2">${card(`<label class="fld">Colour theme<select data-bind data-r="1" data-c="settings" data-id="" data-f="theme" data-t="text"><option value="rose" ${(s.theme||'rose')==='rose'?'selected':''}>Bordo and Rose (default)</option><option value="lav" ${s.theme==='lav'?'selected':''}>Lavender</option></select></label>`,'','Colour theme')}${card(`${check('settings','','dark',s.dark,'Dark mode','data-r="1"')}<br>${check('settings','','low',s.low,'Low-energy mode, essentials only','data-r="1"')}<br>${check('settings','','showPrivate',s.showPrivate,'Show private sections on this device (health and family planning)','data-r="1"')}<label class="fld">Protected rest, in my words ${bind('settings','','rest',s.rest,'text','wide')}</label>`,'','Preferences')}
+ `<div class="grid2">${card(`<label class="fld">Colour theme<select data-bind data-r="1" data-c="settings" data-id="" data-f="theme" data-t="text"><option value="rose" ${(s.theme||'rose')==='rose'?'selected':''}>Bordo and Rose (default)</option><option value="lav" ${s.theme==='lav'?'selected':''}>Lavender</option><option value="sage" ${s.theme==='sage'?'selected':''}>Sage</option></select></label>`,'','Colour theme')}${card(`${check('settings','','dark',s.dark,'Dark mode','data-r="1"')}<br>${check('settings','','low',s.low,'Low-energy mode, essentials only','data-r="1"')}<br>${check('settings','','showPrivate',s.showPrivate,'Show private sections on this device (health and family planning)','data-r="1"')}<label class="fld">Protected rest, in my words ${bind('settings','','rest',s.rest,'text','wide')}</label>`,'','Preferences')}
  ${card(`<ul class="plainlist">${cats.map(c=>`<li class="srow">${bind('settings.categories',c.id,'name',c.name,'text')}<input type="color" value="${c.colour}" data-bind data-c="settings.categories" data-id="${c.id}" data-f="colour" data-t="text" aria-label="Colour for ${esc(c.name)}">${del('settings.categories',c.id)}</li>`).join('')}</ul>${form('category',inp('name','New category','text','required')+inp('colour','Colour','color','value="#702C3E"'),'Add category')}`,'','Categories and colours')}</div>`+
  card(`<p class="note">Stored on this device: ${Math.round(used/1024)} KB. Last saved ${esc(lastSaved||'not yet')}. ${saveFailed?'<strong class="warnline">The last save failed. Export a backup now.</strong>':''}</p>
  <p class="note">Browsers usually allow a few megabytes per site. If the storage limit is reached, saving will fail and the banner will say so. Clearing browser data deletes the planner data, so keep a dated export.</p>
@@ -5341,7 +5546,7 @@ const DEFS_HTML=`<svg width="0" height="0" style="position:absolute" aria-hidden
 </defs></svg>`;
 function syncGate(){ const g=document.getElementById('gate'); if(g) g.style.display=ui.gate?'flex':'none'; }
 
-const VIEWS={today:viewHomeGreeting,dashboard:viewHomeGreeting,daily:viewDaily,weekly:viewWeekly,monthly:viewMonthly,tasks:viewTasks,goals:viewGoals,roadmap:viewMyYear,scorecard:()=>modFrame('scorecard',modMeta('scorecard'),viewScorecard,false),lifeaudit:viewLifeAudit,newyear:viewNewYear,braindump:viewBrain,journal:()=>modFrame('journal',modMeta('journal'),viewJournal),career:()=>modFrame('career',modMeta('career'),viewCareer),study:()=>modFrame('study',modMeta('study'),viewStudy),health:()=>modFrame('health',modMeta('health'),viewHealth),gym:()=>modFrame('gym',modMeta('gym'),viewGym),routines:viewRoutines,habits:viewHabits,projects:viewProjects,project:viewProject,notes:viewNotes,bucket:viewBucket,travel:viewTravel,reset:viewReset,personal:()=>modFrame('personal',modMeta('personal'),viewPersonalBase)+beautyPersonalHTML(),finance:viewMoney,home:viewHousehold,relationships:()=>modFrame('relationships',modMeta('relationships'),viewRelationships),reading:()=>modFrame('reading',modMeta('reading'),viewReading),creative:()=>modFrame('creative',modMeta('creative'),viewCreative),vision:viewVision,settings:viewSettings,search:viewSearch};
+const VIEWS={today:viewHomeGreeting,dashboard:viewHomeGreeting,daily:viewDaily,weekly:viewWeekly,monthly:viewMonthly,tasks:viewTasks,goals:viewGoals,roadmap:viewMyYear,scorecard:()=>modFrame('scorecard',modMeta('scorecard'),viewScorecard,false),lifeaudit:viewLifeAudit,newyear:viewNewYear,braindump:viewBrain,journal:()=>modFrame('journal',modMeta('journal'),viewJournal),career:()=>modFrame('career',modMeta('career'),viewCareer),study:()=>modFrame('study',modMeta('study'),viewStudy),health:()=>modFrame('health',modMeta('health'),viewHealth),gym:()=>modFrame('gym',modMeta('gym'),viewGym),routines:viewRoutines,habits:viewHabits,projects:viewProjects,project:viewProject,notes:viewNotes,bucket:viewBucket,travel:viewTravel,reset:viewReset,personal:()=>modFrame('personal',modMeta('personal'),viewPersonalBase)+beautyPersonalHTML(),finance:viewMoney,home:viewHousehold,relationships:()=>modFrame('relationships',modMeta('relationships'),viewRelationships),reading:()=>modFrame('reading',modMeta('reading'),viewReading),creative:()=>modFrame('creative',modMeta('creative'),viewCreative),vision:viewVision,settings:()=>viewSettings()+icsSettingsCard(),search:viewSearch};
 VIEWS.folders=viewFolders; VIEWS.today=viewHomeGreeting; FOLDERS.forEach(f=>{ VIEWS['f_'+f.id]=()=>viewFolder(f.id); });
 const NAV=[{group:'Home',items:[['today','Home'],['tasks','Tasks'],['braindump','Brain dump'],['journal','Reflection journal'],['folders','Folders']]},
  {group:'Productivity',items:[['weekly','Plan'],['habits','Habits'],['routines','Routines'],['projects','Projects'],['notes','Notes'],['reset','Reset'],['scorecard','Monthly scorecard']]},
@@ -5393,6 +5598,7 @@ function renderChrome(){
  document.title=myName()+"'s 2027: "+plannerTitle();
  const brand=$('.brand'); if(brand){ const h=brand.querySelector('h1'); const p=brand.querySelector('p'); if(h) h.textContent=myName()+'\u2019s 2027'; if(p) p.textContent=plannerTitle(); }
 document.documentElement.classList.toggle('theme-lav',state.settings.theme==='lav');
+document.documentElement.classList.toggle('theme-sage',state.settings.theme==='sage');
  ui.grp=ui.grp||Object.fromEntries(NAV.map(g=>[g.group,true]));
  $('#nav').innerHTML=navLayout().filter(g=>!g.hidden||g.items.some(([k])=>k===ui.view)).map(g=>{const here=g.items.some(([k])=>k===activeNavView()); const open=here||!!ui.grp[g.group];
   return `<div class="navsec${g.group==='Settings & backup'?' navbottom':''}"><button type="button" class="navgroup navtoggle" data-act="grp" data-g="${esc(g.group)}" aria-expanded="${open}">${esc(g.label)} <span>${open?'\u2212':'+'}</span></button>${open?g.items.map(([k,l])=>`<a href="#${k==='weekly'?planDefault():k}" data-act="go" data-v="${k}" class="${activeNavView()===k?'on':''}" ${activeNavView()===k?'aria-current="page"':''}>${ico(ICON_VIEW[k]||'sparkles')}<span>${esc(l)}</span></a>`).join(''):''}</div>`;}).join('');
