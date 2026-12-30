@@ -3667,7 +3667,11 @@ function icsCalendarEvents(){
 function icsSettingsCard(){
  finaleMigrate(state);
  const list=(state.icsCalendars||[]).map(c=>`<li>${esc(c.name)} <span class="note">${c.count} events, added ${fmtDate(c.added)}</span> ${btn('ics-del','Remove','data-id="'+c.id+'"','quiet')}</li>`).join('');
+ const src=state.icsSource||{};
+ const status=src.url?`<p class="note">Linked. Last updated ${src.lastSync?fmtDate(src.lastSync):'never'}${src.lastCount!=null?' ('+src.lastCount+' events)':''}. Refreshes once a day while the planner is open.</p>`:'';
  return card(`<p class="note">Read only. Imported events show in Plan and Home. Nothing is written back to your calendar, and the events stay on this device.</p>
+  ${form('ics-link',inp('url','Calendar link (iCal address)','url',`value="${esc(src.url||'')}"`),'Save link')}
+  ${status}${src.url?btn('ics-refresh','Refresh now','','primary'):''}
   <label class="fld">Choose an .ics file exported from your calendar<input type="file" accept=".ics,text/calendar" data-ics-file></label>
   ${form('ics-paste',inp('name','Calendar name','text','value="My calendar"')+`<label class="fld">Or paste the calendar text<textarea name="text" rows="4" required></textarea></label>`,'Import pasted text')}
   <ul class="plainlist fin-ics-list">${list||'<li class="note">No calendars imported yet.</li>'}</ul>
@@ -3697,6 +3701,7 @@ function habitYearHeatmap(y){
 
 /* ---------- forms and actions ---------- */
 function finaleForms(name,fd){
+ if(name==='ics-link'){ const url=String(fd.get('url')||'').trim(); if(!url){ state.icsSource=null; commit(); render(); toast('Link removed.'); return true; } state.icsSource={url,lastSync:(state.icsSource&&state.icsSource.lastSync)||'',lastCount:(state.icsSource&&state.icsSource.lastCount)}; commit(); render(); finSync(true); return true; }
  if(name!=='ics-paste') return false;
  const text=String(fd.get('text')||'').trim(), nm=String(fd.get('name')||'').trim();
  if(!text){ toast('Paste the calendar text first.'); return true; }
@@ -3705,6 +3710,7 @@ function finaleForms(name,fd){
  return true;
 }
 function finaleActs(name,el){
+ if(name==='ics-refresh'){ finSync(true); return true; }
  if(name!=='ics-del') return false;
  const id=el.dataset.id;
  const c=(state.icsCalendars||[]).find(x=>x.id===id);
@@ -3719,6 +3725,29 @@ if(typeof document!=='undefined'&&document.addEventListener) document.addEventLi
  file.text().then(t=>{ const n=finImport(t,file.name); toast(n?`Imported ${n} event${n===1?'':'s'} from ${file.name}.`:'No events found in that file.'); commit(); render(); })
   .catch(()=>toast('That file could not be read.'));
 });
+
+/* ---------- linked calendar: fetch the link and replace the linked events ---------- */
+async function finSync(manual){
+ const src=state.icsSource; if(!src||!src.url) return false;
+ try{
+  if(typeof fetch!=='function') throw new Error('no fetch');
+  const r=await fetch(src.url);
+  if(!r.ok) throw new Error('status '+r.status);
+  const t=await r.text();
+  if(!/BEGIN:VCALENDAR/i.test(t)) throw new Error('not a calendar');
+  const n=finImport(t,'Linked calendar');
+  src.lastSync=today(); src.lastCount=n;
+  commit(); render();
+  if(manual) toast(`Calendar updated: ${n} event${n===1?'':'s'}.`);
+  return true;
+ }catch(e){
+  if(manual) toast('The browser could not read that link. Use an .ics file instead, or a helper link that allows browser access.');
+  return false;
+ }
+}
+if(typeof window!=='undefined'&&typeof setTimeout==='function'){
+ setTimeout(()=>{ try{ if(state&&state.icsSource&&state.icsSource.url&&state.icsSource.lastSync!==today()) finSync(false); }catch(e){} },4000);
+}
 
 /* ===== Utilities ===== */
 const $=(s,r=document)=>r.querySelector(s);
